@@ -75,14 +75,36 @@ library** on the classpath.
 
 Both emerge from the composed pipeline and are asserted by `PipelineIntegrationTest`:
 
-1. **Redundant-radar failover.** A primary radar (ownership strength 30) and a backup (20)
-   publish the same track. Only the primary is delivered downstream — until it goes silent
-   past the deadline, at which point ownership fails over to the backup. In production DDS
-   enforces this via QoS; in-process the correlator reproduces it deterministically.
+1. **Ownership failover.** Three publishers report the same track: an SDPS system track
+   (CAT062, ownership strength 40), a primary radar (CAT048, 30) and a backup radar (20).
+   Only the strongest **live** one is delivered downstream; as each falls silent past its
+   deadline, ownership hands over to the next. In production DDS enforces this via QoS;
+   in-process the correlator reproduces the same rules deterministically.
 2. **Callsign fusion.** Radar plots (CAT048) carry no callsign; the SDPS system track
-   (CAT062) does. The processor caches and fuses it onto later radar samples.
+   (CAT062) does. The processor caches it and fuses it onto later radar samples.
 
 Run the demo to watch both happen (see below).
+
+### Ownership failover, live over DDS
+
+![RTI DDS Spy showing ownership of one track handing over from the SDPS system track (CAT062, strength 40) to the primary radar (CAT048, strength 30) and then to the backup radar (strength 20), as each publisher is killed in turn](docs/images/ownership-failover-rtiddsspy.webp)
+
+`rtiddsspy` watching the topic while publishers are killed one at a time. **Nothing is
+reconfigured between the handovers** — no subscriber is told anything, no code runs to
+"switch source". Connext transfers EXCLUSIVE ownership on its own the moment a writer misses
+its `DEADLINE`, and the readers simply start seeing the next-strongest sensor. That is the
+feature that makes DDS worth its weight in a redundant, safety-critical system.
+
+Reproduce it:
+
+```bash
+scripts/run-native.sh                                          # five services as host processes
+"$RTI_CONNEXT_HOME/bin/rtiddsspy" -domainId 42 -printSample    # in another terminal
+
+kill $(cat logs/replay-sdps.pid)       # SDPS feed stops  → primary radar takes over
+kill $(cat logs/replay-primary.pid)    # primary stops    → backup takes over
+scripts/run-native.sh stop
+```
 
 ---
 
@@ -110,8 +132,8 @@ in-memory bus and prints the recorded system tracks:
 
 ```
    t(s)  track   source        strength  callsign  position
-    0.0  3001    SDPS_CAT062         30  DLH123    50.0500, 8.9000   ← SDPS owns the instance
-    1.0  3001    SDPS_CAT062         30  DLH123    50.0500, 8.9010
+    0.0  3001    SDPS_CAT062         40  DLH123    50.0500, 8.9000   ← SDPS owns the instance
+    1.0  3001    SDPS_CAT062         40  DLH123    50.0500, 8.9010
     3.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6080   ← SDPS quiet → primary radar
     4.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6105
     5.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6131
@@ -174,11 +196,11 @@ New data         from 172.19.0.2 : topic="RawTracks"      ← first sample of an
 Modified instance from 172.19.0.5: topic="SystemTracks"   ← updates to the same keyed track
 ```
 
-`spy.sh` handles the two things that otherwise produce a silent, confusing result:
-it runs **inside** the compose network (a host-side spy discovers nothing), and it uses a QoS
-profile with **EXCLUSIVE ownership** (with default `SHARED` QoS the spy sees writers but never
-any samples). See [EXPLANATION.md](EXPLANATION.md#11-observing-the-traffic-and-why-it-is-fiddly)
-for why.
+`spy.sh` handles the thing that otherwise produces a silent, confusing result: it runs
+**inside** the compose network, because a host-side spy discovers nothing (the containers
+discover each other by unicast and the return path to the host is blocked). It needs no QoS
+configuration — `rtiddsspy` matches whatever it finds. `-printSample` is what dumps the field
+values. See [EXPLANATION.md](EXPLANATION.md#11-observing-the-traffic-and-why-it-is-fiddly).
 
 ### GUI tools (RTI Launcher / Admin Console) → run natively
 
@@ -195,9 +217,7 @@ scripts/run-native.sh stop
 A host `rtiddsspy` works the same way once the pipeline is native:
 
 ```bash
-"$RTI_CONNEXT_HOME/bin/rtiddsspy" -domainId 42 \
-    -qosFile deploy/qos/USER_QOS_PROFILES.xml \
-    -qosProfile TrackLibrary::TrackReader -printSample
+"$RTI_CONNEXT_HOME/bin/rtiddsspy" -domainId 42 -printSample
 ```
 
 The native run records to `recordings/system-tracks-native.csv`, and the failover demo is
@@ -242,6 +262,7 @@ dds-asterix-tracks/
 │   ├── qos/USER_QOS_PROFILES.xml   declarative DDS QoS
 │   ├── samples/*.ast.hex           generated ASTERIX feeds
 │   └── docker/                     Dockerfile + compose topology (+ .env.example)
+├── docs/images/             screenshots used by this README
 ├── scripts/                 test.sh, demo.sh, up.sh, spy.sh, run-native.sh, gen-samples.sh
 ├── rti-license/             your rti_license.dat goes here (gitignored)
 ├── .github/workflows/ci.yml build + test on every push (needs no RTI — see below)

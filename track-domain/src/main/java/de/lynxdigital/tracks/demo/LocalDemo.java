@@ -67,7 +67,7 @@ public final class LocalDemo {
                     t.position().longitudeDeg());
         }
         System.out.printf("%n%d samples recorded. One owner at a time - no duplicate timestamps:%n"
-                + "  SDPS(30) owns, then the primary radar(30) takes over once the SDPS goes quiet,%n"
+                + "  SDPS(40) owns, then the primary radar(30) takes over once the SDPS goes quiet,%n"
                 + "  then the backup(20) takes over when the primary stops at t=5s.%n"
                 + "The callsign from CAT062 is fused onto the radar plots, which carry none.%n",
                 archive.size());

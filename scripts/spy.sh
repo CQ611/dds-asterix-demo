@@ -9,14 +9,13 @@
 #     would therefore discover nothing. `docker compose exec` puts it on the same network
 #     and it inherits NDDS_DISCOVERY_PEERS + RTI_LICENSE_FILE from the container env.
 #
-#  2. It must use a QoS profile with EXCLUSIVE ownership. OWNERSHIP is a "must match"
-#     policy: our writers are EXCLUSIVE, rtiddsspy defaults to SHARED, so with default QoS
-#     it prints "New writer ..." but never any samples. TrackLibrary::TrackReader matches.
-#     (-useFirstPublicationQos does NOT help - it only adopts RELIABILITY and DURABILITY.)
+#  2. It needs no QoS configuration. rtiddsspy is a monitoring tool and matches whatever it
+#     discovers - verified against our EXCLUSIVE-ownership writers with both a default spy
+#     and one explicitly set to SHARED. (Your own readers are NOT so forgiving: an
+#     incompatible QoS means they silently never match. See EXPLANATION.md section 11.)
 #
-# We cd to /tmp rather than /app so the QoS file is loaded exactly once: Connext
-# auto-loads USER_QOS_PROFILES.xml from the working directory, and passing -qosFile for the
-# same file from /app would load it twice ("::TrackLibrary::Base already exists").
+# We cd to /tmp so Connext does not auto-load /app/USER_QOS_PROFILES.xml from the working
+# directory: the spy wants stock defaults, not the application's profiles.
 #
 # Usage:
 #   scripts/spy.sh                              # all topics, with sample values
@@ -36,6 +35,4 @@ fi
 exec docker compose -f "$COMPOSE_FILE" exec processor sh -c \
     "cd /tmp && NDDSHOME=/opt/rti /opt/rti/bin/rtiddsspy \
         -domainId ${DOMAIN} \
-        -qosFile /app/USER_QOS_PROFILES.xml \
-        -qosProfile TrackLibrary::TrackReader \
         -printSample $*"

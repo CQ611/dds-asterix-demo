@@ -64,7 +64,7 @@ services:
     environment:
       <<: *common-env
       APP: replay
-      RADAR_STRENGTH: "30"
+      RADAR_STRENGTH: "40"          # SDPS outranks every radar - no ties, deterministic ownership
       SAMPLE_FILE: /app/samples/system.ast.hex
       REPLAY_SPEED: "1.0"
     <<: *rti-mounts

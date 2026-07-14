@@ -6,6 +6,7 @@ import de.lynxdigital.tracks.asterix.Cat048Decoder;
 import de.lynxdigital.tracks.asterix.Cat062Decoder;
 import de.lynxdigital.tracks.asterix.RadarSite;
 import de.lynxdigital.tracks.model.Track;
+import de.lynxdigital.tracks.model.TrackSource;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -28,7 +29,7 @@ public final class ScenarioData {
 
     public static final RadarSite PRIMARY = new RadarSite(25, 10, 50.0379, 8.5622, 30);
     public static final RadarSite BACKUP  = new RadarSite(25, 11, 50.0379, 8.5622, 20);
-    public static final int SDPS_STRENGTH = 30;
+    public static final int SDPS_STRENGTH = TrackSource.SDPS_CAT062.defaultStrength();
 
     // The SDPS is its own sensor and must carry its own Data Source Identifier: ownership is
     // held per SAC/SIC, so giving it the primary radar's identity would make the correlator

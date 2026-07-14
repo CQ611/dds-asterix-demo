@@ -625,30 +625,34 @@ observe it by **joining the data space yourself** with a tool that is just anoth
 participant. RTI ships two: `rtiddsspy` (CLI) and Admin Console (GUI). Getting them to see
 your data teaches you two real DDS lessons the hard way.
 
-### 11.1 Lesson one: a spy is a subscriber, so QoS must match
+### 11.1 Lesson one: a spy is a participant, not a packet sniffer
 
-`rtiddsspy` doesn't magically sniff packets — it creates a `DataReader` and joins normally.
-That means the **request/offered QoS contract from §5.5 applies to it too**. Some policies are
-negotiable (a best-effort reader can read a reliable writer), but **OWNERSHIP is a "must
-match" policy**. Our writers are `EXCLUSIVE`; `rtiddsspy` defaults to `SHARED`. Result:
-
-```
-New writer from 172.19.0.2 : topic="RawTracks" ...      ← discovery works
-(… and then nothing. No samples. Ever.)
-```
-
-This is the classic DDS beginner trap: **discovery succeeding while data never flows** means a
-QoS incompatibility, not a network problem. The fix is to hand the spy a compatible profile —
-ours already exists:
+`rtiddsspy` doesn't sniff the wire — it joins the domain and creates a `DataReader` like any
+other application. So it needs the same two things your services need: the right **domain**,
+and a network path to the other participants (§11.2). Give it those and it needs no QoS
+configuration at all:
 
 ```bash
-rtiddsspy -domainId 42 -qosFile deploy/qos/USER_QOS_PROFILES.xml \
-          -qosProfile TrackLibrary::TrackReader -printSample
+rtiddsspy -domainId 42 -printSample        # -printSample dumps the field values
 ```
 
-`-showEntityQos` prints exactly which policies failed to match — the tool to reach for when a
-reader stays silent. (Note `-useFirstPublicationQos` does *not* rescue you here: its help says
-it only adopts RELIABILITY and DURABILITY, not ownership.)
+It matches our writers even though they are `EXCLUSIVE` ownership: a monitoring tool is built
+to observe whatever it finds, and both a default spy and one explicitly configured with
+`SHARED` ownership receive our samples. Worth stating plainly, because the *general* rule for
+your own readers is different and much stricter — see below.
+
+**The trap this does illustrate, for your own code.** QoS is a request/offered contract
+(§5.5). If a reader's QoS is incompatible with a writer's, DDS does not throw, warn, or retry —
+the two simply never match, and your reader sits there silently forever while discovery looks
+perfectly healthy. **Discovery succeeding while data never flows is the classic DDS
+symptom of a QoS mismatch, not a network fault.** That silence is exactly why
+`RtiTrackReader`/`RtiTrackWriter` install `on_requested_incompatible_qos` /
+`on_offered_incompatible_qos` listeners (§8) — so the failure announces itself instead of
+looking like "nothing is publishing".
+
+Two tools for that: `-showEntityQos` prints the QoS of each entity as it is discovered, and
+the incompatible-QoS listeners print the offending policy id. Reach for both when a reader
+stays quiet.
 
 ### 11.2 Lesson two: discovery is network-scoped
 

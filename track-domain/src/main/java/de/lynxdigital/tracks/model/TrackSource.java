@@ -15,8 +15,13 @@ public enum TrackSource {
     /** Monoradar target report, ASTERIX CAT048. Lower trust than a fused system track. */
     RADAR_CAT048(10),
 
-    /** System/fused track from an SDPS, ASTERIX CAT062. Preferred when available. */
-    SDPS_CAT062(30);
+    /**
+     * System/fused track from an SDPS, ASTERIX CAT062. Preferred when available, so its
+     * strength sits above every radar's - including a primary radar promoted to 30. Equal
+     * strengths would tie, and a tie means ownership is decided arbitrarily and then held,
+     * which makes which source you see depend on start-up timing.
+     */
+    SDPS_CAT062(40);
 
     private final int defaultStrength;
 

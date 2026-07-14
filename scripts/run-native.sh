@@ -16,6 +16,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 PIDDIR=logs
+# Bracket the first char so the pattern can never match this script's own command line.
+MAIN_PATTERN="[d]e\.lynxdigital\.tracks\..*Main"
 mkdir -p "$PIDDIR" recordings
 
 stop_all() {
@@ -26,6 +28,22 @@ stop_all() {
         if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; stopped=$((stopped+1)); fi
         rm -f "$pidfile"
     done
+    # The shutdown hook blocks until the DDS participant is deleted, so give the JVMs a
+    # moment to exit before concluding anything is stuck.
+    local waited=0
+    while pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1 && [ "$waited" -lt 8 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    # Safety net. Relying on the pid files alone is fragile: if they are lost (deleted,
+    # crash, a stray `rm`), stop silently leaves services running, and the next run gets a
+    # SECOND processor publishing onto the same topic. With a warm cache in one and a cold
+    # cache in the other, that produces output no single-process explanation can account for.
+    if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
+        echo "forcing strays that did not exit (no pid file, or hung)" >&2
+        pkill -KILL -f "$MAIN_PATTERN" 2>/dev/null || true
+    fi
     echo "stopped $stopped process(es)"
 }
 
@@ -81,6 +99,13 @@ start() {                     # start <name> <jar> <mainclass> [extra -D...]
     echo "  started $name (pid $!) -> $PIDDIR/$name.log"
 }
 
+if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
+    echo "Services are already running. Starting a second set would put duplicate publishers" >&2
+    echo "on the same DDS domain and make the output meaningless. Stop them first:" >&2
+    echo "  scripts/run-native.sh stop" >&2
+    exit 1
+fi
+
 echo "Starting native DDS pipeline on domain ${DDS_DOMAIN:-42}..."
 start processor       service-track-processor/target/service-track-processor.jar \
       de.lynxdigital.tracks.processor.ProcessorMain -Downer.deadline=1.5
@@ -93,7 +118,7 @@ start replay-backup   service-asterix-replay/target/service-asterix-replay.jar \
       de.lynxdigital.tracks.replay.ReplayMain -Dradar.strength=20 -Dradar.sic=11 \
       -Dsample.file=deploy/samples/radar-backup.ast.hex
 start replay-sdps     service-asterix-replay/target/service-asterix-replay.jar \
-      de.lynxdigital.tracks.replay.ReplayMain -Dradar.strength=30 \
+      de.lynxdigital.tracks.replay.ReplayMain -Dradar.strength=40 \
       -Dsample.file=deploy/samples/system.ast.hex
 
 cat <<EOF
@@ -101,9 +126,7 @@ cat <<EOF
 Pipeline is running as host processes. Now host-side tools can see it:
 
   RTI Launcher / Admin Console:   NDDSHOME=$RTI_CONNEXT_HOME $RTI_CONNEXT_HOME/bin/rtilauncher
-  Command-line spy:               $RTI_CONNEXT_HOME/bin/rtiddsspy -domainId ${DDS_DOMAIN:-42} \\
-                                      -qosFile deploy/qos/USER_QOS_PROFILES.xml \\
-                                      -qosProfile TrackLibrary::TrackReader -printSample
+  Command-line spy:               $RTI_CONNEXT_HOME/bin/rtiddsspy -domainId ${DDS_DOMAIN:-42} -printSample
   Recorded output:                recordings/system-tracks-native.csv
   Failover demo:                  kill \$(cat $PIDDIR/replay-primary.pid) \$(cat $PIDDIR/replay-sdps.pid)
 
