@@ -24,26 +24,30 @@ class PipelineIntegrationTest {
 
     @Test
     void replayThroughProcessorToRecorderShowsFusionAndFailover() {
-        InMemoryTrackBus bus = new InMemoryTrackBus();
+        List<Track> recorded;
 
-        // The scenario spans ~10s of surveillance time but replays instantly here, so the
-        // correlator is driven by a simulated clock advanced to each sample's time-of-day.
-        // Production wires it to System::nanoTime instead.
-        AtomicLong simNanos = new AtomicLong();
-        TrackWriter systemWriter = bus.writerFor(Topics.SYSTEM_TRACKS);
-        bus.readerFor(Topics.RAW_TRACKS)
-                .subscribe(new TrackCorrelator(systemWriter, 1.5, 60.0, simNanos::get));
+        // Held in try-with-resources exactly as the service mains hold it: a TrackBus owns a
+        // DDS participant in production, and releasing it is part of the contract under test.
+        try (InMemoryTrackBus bus = new InMemoryTrackBus()) {
+            // The scenario spans ~10s of surveillance time but replays instantly here, so the
+            // correlator is driven by a simulated clock advanced to each sample's time-of-day.
+            // Production wires it to System::nanoTime instead.
+            AtomicLong simNanos = new AtomicLong();
+            TrackWriter systemWriter = bus.writerFor(Topics.SYSTEM_TRACKS);
+            bus.readerFor(Topics.RAW_TRACKS)
+                    .subscribe(new TrackCorrelator(systemWriter, 1.5, 60.0, simNanos::get));
 
-        InMemoryTrackArchive archive = new InMemoryTrackArchive();
-        bus.readerFor(Topics.SYSTEM_TRACKS).subscribe(new RecorderService(archive));
+            InMemoryTrackArchive archive = new InMemoryTrackArchive();
+            bus.readerFor(Topics.SYSTEM_TRACKS).subscribe(new RecorderService(archive));
 
-        TrackWriter rawWriter = bus.writerFor(Topics.RAW_TRACKS);
-        for (Track t : ScenarioData.mergedDecodedFeed()) {
-            simNanos.set((long) (t.timeOfDaySec() * 1_000_000_000L));
-            rawWriter.write(t);
+            TrackWriter rawWriter = bus.writerFor(Topics.RAW_TRACKS);
+            for (Track t : ScenarioData.mergedDecodedFeed()) {
+                simNanos.set((long) (t.timeOfDaySec() * 1_000_000_000L));
+                rawWriter.write(t);
+            }
+            recorded = archive.tracks();
         }
 
-        List<Track> recorded = archive.tracks();
         assertThat(recorded).isNotEmpty();
 
         // Fusion: the CAT062 callsign is carried onto every republished sample.

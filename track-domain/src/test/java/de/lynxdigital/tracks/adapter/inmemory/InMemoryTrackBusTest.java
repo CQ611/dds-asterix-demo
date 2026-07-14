@@ -6,6 +6,7 @@ import de.lynxdigital.tracks.model.TrackId;
 import de.lynxdigital.tracks.port.TrackListener;
 import de.lynxdigital.tracks.port.TrackReader;
 import de.lynxdigital.tracks.port.TrackWriter;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -17,9 +18,19 @@ class InMemoryTrackBusTest {
 
     private static final String TOPIC = "T";
 
+    /**
+     * A bus is {@link AutoCloseable} because the real one owns a DDS participant, so these
+     * tests release it like the services do rather than leaning on it being a no-op here.
+     */
+    private final InMemoryTrackBus bus = new InMemoryTrackBus();
+
+    @AfterEach
+    void closeBus() {
+        bus.close();
+    }
+
     @Test
     void deliversWritesToAllSubscribers() {
-        InMemoryTrackBus bus = new InMemoryTrackBus();
         List<Track> a = new ArrayList<>();
         List<Track> b = new ArrayList<>();
         bus.readerFor(TOPIC).subscribe(a::add);
@@ -34,7 +45,6 @@ class InMemoryTrackBusTest {
 
     @Test
     void isolatesTopics() {
-        InMemoryTrackBus bus = new InMemoryTrackBus();
         List<Track> other = new ArrayList<>();
         bus.readerFor("other").subscribe(other::add);
 
@@ -45,7 +55,6 @@ class InMemoryTrackBusTest {
 
     @Test
     void unsubscribeStopsDelivery() {
-        InMemoryTrackBus bus = new InMemoryTrackBus();
         List<Track> received = new ArrayList<>();
         TrackReader.Subscription sub = bus.readerFor(TOPIC).subscribe(received::add);
         TrackWriter writer = bus.writerFor(TOPIC);
@@ -59,7 +68,6 @@ class InMemoryTrackBusTest {
 
     @Test
     void disposeReachesListenersAsDisposed() {
-        InMemoryTrackBus bus = new InMemoryTrackBus();
         List<TrackId> disposed = new ArrayList<>();
         bus.readerFor(TOPIC).subscribe(new TrackListener() {
             @Override public void onTrack(Track track) { }
@@ -69,5 +77,13 @@ class InMemoryTrackBusTest {
         bus.writerFor(TOPIC).dispose(TrackId.of(1));
 
         assertThat(disposed).containsExactly(TrackId.of(1));
+    }
+
+    @Test
+    void closeIsIdempotent() {
+        // The services can close a bus from both a shutdown path and try-with-resources;
+        // doing so must never blow up (the RTI bus guards a native double-delete this way).
+        bus.close();
+        bus.close();
     }
 }
