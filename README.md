@@ -1,0 +1,306 @@
+# Built as a learning project
+
+I used an AI assistant to scaffold this example DDS project. I made guiding decisions about incorporating microservice architecture, testability, the DDS/ASTERIX test data, using RTI Connext, and modeling ownership failover both in QoS and in testable app code to help me gain a deeper understanding of how to work with these concepts.
+
+# ASTERIX Track Distribution over DDS
+
+[![CI](https://github.com/CQ611/dds-asterix-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/CQ611/dds-asterix-demo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+A compact but realistic **air-traffic-surveillance data pipeline**: recorded **ASTERIX**
+radar/system-track messages are decoded and distributed as typed samples over **OMG DDS**
+(RTI Connext) across independent **microservices**, with a **fully unit-tested** (JUnit 5 +
+Mockito) middleware-agnostic core.
+
+It mirrors how real Air Traffic Management systems move surveillance data, and it is built so
+the interesting logic runs — and is tested — **without any DDS broker, network or native
+library** on the classpath.
+
+---
+
+## Why this project is worth a look
+
+- **Real domain, real standards.** ASTERIX (Eurocontrol CAT048 monoradar plots + CAT062
+  SDPS system tracks) decoded with correct field scaling, distributed over OMG DDS — the two
+  technologies that genuinely underpin ATM/defence surveillance.
+- **DDS done properly.** Not just pub/sub: keyed instances, QoS, and **EXCLUSIVE ownership
+  with automatic radar failover** — the feature that actually sells DDS for safety-critical
+  redundancy.
+- **Testability as an architecture decision.** Ports & adapters put DDS behind an interface,
+  so the domain is covered by fast, deterministic JUnit/Mockito tests and the same services
+  run in-memory or over Connext unchanged.
+
+---
+
+## Architecture (ports & adapters)
+
+```
+  ASTERIX .hex samples
+         │  decode (CAT048 / CAT062)
+         ▼
+ ┌──────────────────┐  RawTracks   ┌──────────────────┐  SystemTracks  ┌──────────────────┐
+ │  asterix-replay  │ ──────────▶ │ track-processor  │ ────────────▶ │  track-recorder  │
+ │   (publisher)    │  DDS topic   │ ownership+fusion │   DDS topic    │  (CSV archive)   │
+ └──────────────────┘              └──────────────────┘                └──────────────────┘
+         ▲                                                     brokerless RTPS/UDP
+         │  primary radar (strength 30) + backup radar (strength 20) + SDPS
+         └──────────────────────────────────────────────────────────────────
+
+  Everything above the transport is pure Java. DDS lives behind TrackWriter/TrackReader
+  ports; the RTI Connext implementation is one swappable adapter, the in-memory bus another.
+```
+
+| Layer | Package | Depends on DDS? | Tested by |
+|-------|---------|-----------------|-----------|
+| Domain model | `…tracks.model` | no | `TrackModelTest` |
+| ASTERIX decoders/encoder | `…tracks.asterix` | no | `Cat048/Cat062/AsterixFramingTest` |
+| Ports | `…tracks.port` | no (interfaces) | — |
+| Services (replay/correlate/record) | `…tracks.service` | no | `ReplayService/TrackCorrelator/RecorderServiceTest` |
+| In-memory adapter | `…tracks.adapter.inmemory` | no | `InMemoryTrackBusTest`, `PipelineIntegrationTest` |
+| **RTI Connext adapter** | `…tracks.adapter.rti` | **yes** | (integration, requires RTI) |
+
+## How DDS concepts map to this code
+
+| DDS concept | Where it appears |
+|-------------|------------------|
+| Topic / typed channel | `Topics.RAW_TRACKS`, `Topics.SYSTEM_TRACKS`; IDL `TrackSample` |
+| Instance **@key** | `TrackId.trackNumber` → `@key long trackNumber` in `idl/Track.idl` |
+| DataWriter / DataReader | `TrackWriter` / `TrackReader` ports; `RtiTrackWriter/Reader` |
+| Reliability / Durability / History | `deploy/qos/USER_QOS_PROFILES.xml` (RELIABLE + TRANSIENT_LOCAL + KEEP_LAST) |
+| **Ownership EXCLUSIVE + strength** | `TrackSource` strengths, `TrackCorrelator` (app-level), QoS profile (DDS-level) |
+| Deadline / Liveliness → **failover** | QoS profile; emulated in `TrackCorrelator` deadline logic |
+| Dispose / instance lifecycle | `TrackWriter.dispose` → `RtiTrackWriter.dispose` → `NOT_ALIVE_DISPOSED` |
+
+## The two showcase behaviours
+
+Both emerge from the composed pipeline and are asserted by `PipelineIntegrationTest`:
+
+1. **Redundant-radar failover.** A primary radar (ownership strength 30) and a backup (20)
+   publish the same track. Only the primary is delivered downstream — until it goes silent
+   past the deadline, at which point ownership fails over to the backup. In production DDS
+   enforces this via QoS; in-process the correlator reproduces it deterministically.
+2. **Callsign fusion.** Radar plots (CAT048) carry no callsign; the SDPS system track
+   (CAT062) does. The processor caches and fuses it onto later radar samples.
+
+Run the demo to watch both happen (see below).
+
+---
+
+## Build & test (no DDS required)
+
+Requires JDK 21 and Maven 3.9+.
+
+```bash
+mvn test                 # runs the full JUnit 5 + Mockito suite (40 tests)
+mvn -DskipTests package  # builds the three service fat-jars
+```
+
+Or use the bundled scripts (they auto-detect a local JDK/Maven under `~/.local/opt`):
+
+```bash
+scripts/test.sh          # build + test
+scripts/demo.sh          # run the in-process end-to-end demo
+scripts/gen-samples.sh   # regenerate deploy/samples/*.ast.hex from ScenarioData
+```
+
+### The in-process demo
+
+`de.lynxdigital.tracks.demo.LocalDemo` wires replay → processor → recorder over the
+in-memory bus and prints the recorded system tracks:
+
+```
+   t(s)  track   source        strength  callsign  position
+    0.0  3001    SDPS_CAT062         30  DLH123    50.0500, 8.9000   ← SDPS owns the instance
+    1.0  3001    SDPS_CAT062         30  DLH123    50.0500, 8.9010
+    3.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6080   ← SDPS quiet → primary radar
+    4.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6105
+    5.0  3001    RADAR_CAT048        30  DLH123    50.0379, 9.6131
+    7.0  3001    RADAR_CAT048        20  DLH123    50.0379, 9.6183   ← primary dead → backup
+    8.0  3001    RADAR_CAT048        20  DLH123    50.0379, 9.6209
+    9.0  3001    RADAR_CAT048        20  DLH123    50.0379, 9.6235
+   10.0  3001    RADAR_CAT048        20  DLH123    50.0379, 9.6261
+```
+
+Exactly one sensor owns the track at any instant — no duplicate timestamps — and ownership
+hands over twice as each owner falls silent past its deadline. The callsign, which only the
+CAT062 system track carries, is fused onto the radar plots that lack it.
+
+---
+
+## Running it distributed over RTI Connext
+
+The RTI path is real but needs a licensed install, so it is isolated in the `rti` Maven
+profile and the `dds-adapter-rti` module.
+
+```bash
+export NDDSHOME=/home/cq/Programming/Java_Workspace/rti_connext_dds-7.7.0
+cd dds-adapter-rti && rtiddsgen -language Java -d src/main/gen idl/Track.idl
+cd .. && mvn -Prti -pl dds-adapter-rti -am package
+```
+
+Then bring up the distributed topology:
+
+- **Docker Compose:** `deploy/docker/docker-compose.yml` — two radars, an SDPS, a processor
+  and a recorder as brokerless DDS peers (`scripts/up.sh`). Stop `replay-primary` to trigger
+  failover.
+- **Host processes:** `scripts/run-native.sh` — the same five services as plain JVMs, which is
+  what host-side GUI tooling can discover. See [Observing the traffic](#observing-the-traffic).
+
+Nothing is wired point-to-point: DDS participants discover each other by domain + topic.
+
+---
+
+## Observing the traffic
+
+Watching the samples on the wire is the quickest way to see the middleware actually working.
+There are two paths, because DDS discovery is **network-scoped** — the tool has to sit where
+the participants are.
+
+### Containerised stack → spy from inside it
+
+```bash
+scripts/up.sh                             # terminal 1: bring up the 5 services
+scripts/spy.sh                            # terminal 2: watch everything
+scripts/spy.sh -topicRegex SystemTracks   # just the processor's output
+scripts/spy.sh -showEntityQos             # debug why something isn't matching
+```
+
+```
+rtiddsspy is listening for data, press CTRL+C to stop it.
+New participant  from 172.19.0.5 : name="asterix-track-participant"
+New writer       from 172.19.0.2 : topic="RawTracks"    type="...TrackSample"
+New writer       from 172.19.0.5 : topic="SystemTracks" type="...TrackSample"
+New data         from 172.19.0.2 : topic="RawTracks"      ← first sample of an instance
+Modified instance from 172.19.0.5: topic="SystemTracks"   ← updates to the same keyed track
+```
+
+`spy.sh` handles the two things that otherwise produce a silent, confusing result:
+it runs **inside** the compose network (a host-side spy discovers nothing), and it uses a QoS
+profile with **EXCLUSIVE ownership** (with default `SHARED` QoS the spy sees writers but never
+any samples). See [EXPLANATION.md](EXPLANATION.md#11-observing-the-traffic-and-why-it-is-fiddly)
+for why.
+
+### GUI tools (RTI Launcher / Admin Console) → run natively
+
+Admin Console runs on your host, **outside** the compose network, and cannot reach the
+containerised participants. For GUI work, run the same pipeline as plain host processes:
+
+```bash
+scripts/run-native.sh                                   # start all 5 on the host
+"$RTI_CONNEXT_HOME/bin/rtilauncher"                     # Admin Console now sees them
+scripts/run-native.sh status
+scripts/run-native.sh stop
+```
+
+A host `rtiddsspy` works the same way once the pipeline is native:
+
+```bash
+"$RTI_CONNEXT_HOME/bin/rtiddsspy" -domainId 42 \
+    -qosFile deploy/qos/USER_QOS_PROFILES.xml \
+    -qosProfile TrackLibrary::TrackReader -printSample
+```
+
+The native run records to `recordings/system-tracks-native.csv`, and the failover demo is
+just as easy — kill the strength-30 publishers and watch ownership move to the backup:
+
+```bash
+kill $(cat logs/replay-primary.pid) $(cat logs/replay-sdps.pid)
+```
+
+> **Which to use:** `scripts/up.sh` demonstrates the *containerised microservice deployment*;
+> `scripts/run-native.sh` is for *looking at the traffic* with host tooling. Same services,
+> same DDS, same QoS — only the process boundary differs.
+
+---
+
+## Testing strategy (what the JUnit suite demonstrates)
+
+- **Decoders** — table-driven tests including an *independently hand-computed* CAT048 byte
+  vector (not just encode↔decode round-trips), so the field scaling is verified against the
+  spec, plus malformed/truncated/unsupported-item error paths.
+- **Services with Mockito** — `ReplayService`, `TrackCorrelator`, `RecorderService` are
+  tested against **mocked ports** (`verify`, `times`, `ArgumentCaptor`, `InOrder`), so logic
+  is validated with no middleware. Ownership, failover-after-deadline, fusion and dispose are
+  each pinned by a focused test.
+- **Integration** — `PipelineIntegrationTest` runs the whole flow over the in-memory bus on
+  real decoded ASTERIX bytes and asserts the end-to-end behaviours.
+
+```
+Tests run: 40, Failures: 0, Errors: 0, Skipped: 0
+```
+
+## Module layout
+
+```
+dds-asterix-tracks/
+├── track-domain/            core: model, asterix, ports, services, in-memory bus, demo  (tested)
+├── service-asterix-replay/  publisher microservice   (fat-jar)
+├── service-track-processor/ correlator microservice  (fat-jar)
+├── service-track-recorder/  archive microservice     (fat-jar)
+├── dds-adapter-rti/         RTI Connext adapter + Track.idl   (profile: -Prti)
+├── deploy/
+│   ├── qos/USER_QOS_PROFILES.xml   declarative DDS QoS
+│   ├── samples/*.ast.hex           generated ASTERIX feeds
+│   └── docker/                     Dockerfile + compose topology (+ .env.example)
+├── scripts/                 test.sh, demo.sh, up.sh, spy.sh, run-native.sh, gen-samples.sh
+├── rti-license/             your rti_license.dat goes here (gitignored)
+├── .github/workflows/ci.yml build + test on every push (needs no RTI — see below)
+├── spotbugs-exclude.xml     static-analysis exclusions, each with a justification
+├── EXPLANATION.md           how and why it all works, from first principles
+├── LICENSE                  MIT
+└── README.md
+```
+
+## Scope & honest limitations
+
+- The ASTERIX decoders implement a **fixed-item subset** of CAT048/CAT062 (the items a plot
+  or system track normally carries) — enough to be realistic and correct, not a full UAP.
+  Unsupported items raise a clear error rather than mis-parsing.
+- Polar→geodetic projection for CAT048 is an equirectangular approximation around the sensor
+  (fine for radar-coverage ranges, not a geodesic).
+- The RTI adapter compiles against rtiddsgen-generated types and a licensed Connext; it is
+  not exercised by the offline test suite.
+
+## Continuous integration & static analysis
+
+`.github/workflows/ci.yml` builds, tests, analyses and packages on every push — with **no
+secrets and no DDS install**. That is a direct consequence of the architecture rather than a
+lucky break: the domain and services depend only on the `TrackWriter`/`TrackReader` ports, and
+the RTI Connext adapter is isolated in the opt-in `rti` Maven profile, so a stock runner can
+run the whole suite. The `dds-adapter-rti` module is verified locally instead
+(`mvn -Prti -pl dds-adapter-rti -am package`), since it needs a licensed Connext install.
+
+**SpotBugs** runs as part of `mvn verify` (effort `Max`, threshold `Medium`) and **fails the
+build on any finding** — so CI enforces it too, with no extra step. SpotBugs rather than
+Checkstyle because it finds real defects (null dereferences, resource leaks, ignored returns)
+instead of formatting opinions. The few exclusions live in
+[`spotbugs-exclude.xml`](spotbugs-exclude.xml) and each states *why*; notably
+`EI_EXPOSE_REP2` is switched off **only** for the service package, where it is a false positive
+for constructor injection — it stays on everywhere else, and it is exactly why
+`AsterixRecord` defensively copies its `byte[]`.
+
+```bash
+mvn verify                    # tests + SpotBugs
+mvn spotbugs:gui -pl track-domain   # browse findings interactively
+```
+
+## Possible next steps
+
+Content-filtered topics (e.g. by FL band), a DDS-based live map subscriber, CAT021 (ADS-B)
+decoding, and wiring `rtiddsspy`/Admin Console screenshots into this README.
+
+## License
+
+[MIT](LICENSE) © 2026 Lynx Digital.
+
+This license covers the source in **this repository** only. Note that:
+
+- **RTI Connext DDS is commercial software** under RTI's own terms — it is not included or
+  redistributed here. You need your own install and license to build the `rti` profile or run
+  the distributed setup.
+- **`rtiddsgen`-generated type support is not distributed** (`dds-adapter-rti/src/main/gen/`
+  is gitignored). It derives from RTI's code-generator templates and must be generated against
+  your own install from [`dds-adapter-rti/idl/Track.idl`](dds-adapter-rti/idl/Track.idl).
+- The ASTERIX decoders are an independent implementation of the public Eurocontrol
+  specifications, and all bundled sample data is **synthetic** — generated by `AsterixEncoder`
+  in this repository, not captured from any live surveillance feed.

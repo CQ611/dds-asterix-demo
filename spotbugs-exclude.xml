@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SpotBugs exclusions. Every entry states WHY, so an exclusion is a decision on record rather
+  than a way to make a warning disappear. Keep this list short; prefer fixing the code.
+-->
+<FindBugsFilter>
+
+    <!--
+      The demo/sample-writer entry points intentionally print to stdout: they are console
+      programs, not library code, and their output is the deliverable.
+    -->
+    <Match>
+        <Class name="~de\.lynxdigital\.tracks\.demo\..*"/>
+        <Bug pattern="DM_DEFAULT_ENCODING"/>
+    </Match>
+
+    <!--
+      EI_EXPOSE_REP2 on the application services is a false positive for constructor injection.
+      SpotBugs flags "storing an externally mutable object" whenever a constructor keeps a
+      reference to a parameter - but these parameters are the injected collaborators
+      (TrackWriter, TrackArchive, ReplayPacer, DecoderRegistry, the clock): keeping them IS the
+      design, and it is what lets the tests substitute mocks. Defensively copying a port would
+      be meaningless - they are behavioural interfaces, not mutable value objects.
+
+      Note this exclusion is deliberately scoped to the service package only. EI_EXPOSE_REP
+      stays ON everywhere else, where it earns its keep on real mutable state - e.g. the
+      byte[] inside AsterixRecord, which is defensively copied in both the constructor and the
+      accessor precisely because of this check.
+    -->
+    <Match>
+        <Class name="~de\.lynxdigital\.tracks\.service\..*"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+</FindBugsFilter>

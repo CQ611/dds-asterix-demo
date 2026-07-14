@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>de.lynxdigital</groupId>
+        <artifactId>dds-asterix-tracks</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>dds-adapter-rti</artifactId>
+    <name>dds-adapter-rti</name>
+    <description>
+        RTI Connext DDS implementation of the TrackBus ports. Built only under the "rti"
+        profile because it needs a licensed RTI Connext install (NDDSHOME) and the Java
+        type support generated from idl/Track.idl by rtiddsgen.
+    </description>
+
+    <!--
+      PREREQUISITES (not needed for the default build / the tests):
+        1. Install RTI Connext DDS 6.x/7.x and export NDDSHOME.
+        2. Generate the type support into src/main/gen:
+             cd dds-adapter-rti
+             rtiddsgen -language Java -d src/main/gen idl/Track.idl
+        3. Build with the profile:   mvn -Prti install
+        4. Run services with the native libs on java.library.path, e.g.:
+             java -Djava.library.path=$NDDSHOME/lib/x64Linux4gcc8.5.0 \
+                  -cp "service.jar:dds-adapter-rti.jar:$NDDSHOME/lib/java/nddsjava.jar" ...
+    -->
+    <properties>
+        <rti.nddsjava>${env.NDDSHOME}/lib/java/nddsjava.jar</rti.nddsjava>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>de.lynxdigital</groupId>
+            <artifactId>track-domain</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rti</groupId>
+            <artifactId>nddsjava</artifactId>
+            <version>7.7.0</version>
+            <scope>system</scope>
+            <systemPath>${rti.nddsjava}</systemPath>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>dds-adapter-rti</finalName>
+        <plugins>
+            <!-- Treat the rtiddsgen output directory as an extra source root. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>add-generated-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>add-source</goal></goals>
+                        <configuration>
+                            <sources>
+                                <source>src/main/gen</source>
+                            </sources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

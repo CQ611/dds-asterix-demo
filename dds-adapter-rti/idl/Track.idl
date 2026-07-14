@@ -1,0 +1,42 @@
+// ============================================================================
+//  OMG IDL type for the Track topic, consumed by RTI Connext DDS.
+//
+//  Generate the Java type support with:
+//    rtiddsgen -language Java -d src/main/gen idl/Track.idl
+//
+//  That produces TrackSample, TrackSampleSeq, TrackSampleTypeSupport,
+//  TrackSampleDataWriter and TrackSampleDataReader under
+//  de.lynxdigital.tracks.dds.gen, which the adapter classes wrap.
+//  (The IDL modules below map to that Java package automatically; rtiddsgen's
+//   -namespace option applies to C++ only and is ignored for Java.)
+//
+//  @key marks the DDS instance key: Connext manages one instance lifecycle
+//  (NEW / ALIVE / DISPOSED) per distinct trackNumber - the on-the-wire mirror
+//  of de.lynxdigital.tracks.model.TrackId.
+// ============================================================================
+
+module de { module lynxdigital { module tracks { module dds { module gen {
+
+    enum TrackSourceKind {
+        RADAR_CAT048,
+        SDPS_CAT062
+    };
+
+    @final
+    struct TrackSample {
+        @key long trackNumber;      // DDS instance key
+        long       sac;             // ASTERIX System Area Code       - producing sensor identity
+        long       sic;             // ASTERIX System Identification Code
+        string<6>  icao24;          // 24-bit ICAO address as hex, "" if unknown
+        string<8>  callsign;        // aircraft identification, "" if unknown
+        double     latitudeDeg;
+        double     longitudeDeg;
+        double     altitudeFt;
+        double     groundSpeedKt;
+        double     headingDeg;
+        double     timeOfDaySec;    // seconds since local midnight
+        TrackSourceKind source;
+        long       sourceStrength;  // mirrors the writer's OWNERSHIP_STRENGTH
+    };
+
+}; }; }; }; };

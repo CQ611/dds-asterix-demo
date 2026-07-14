@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  RTI Connext DDS QoS for the ASTERIX track pipeline.
+
+  Connext loads this automatically from the working directory (or a path in the
+  NDDS_QOS_PROFILES env var). RtiTrackBus references the library/profiles by name, so all
+  policy tuning happens here rather than in Java.
+
+  Concepts demonstrated:
+    RELIABILITY       RELIABLE       - no dropped track updates between peers
+    DURABILITY        TRANSIENT_LOCAL- late-joining subscribers get the last sample per key
+    HISTORY           KEEP_LAST 20   - bounded per-instance queue
+    DEADLINE          3 s / 4 s      - headroom over the 1 Hz feed (see note below)
+    LIVELINESS        2 s lease      - a silent writer is declared not-alive after 2 s
+    OWNERSHIP         EXCLUSIVE      - only the strongest writer per instance is delivered;
+                                       failover is automatic when the owner misses deadline
+    OWNERSHIP_STRENGTH per writer    - set in code from RADAR_STRENGTH (primary 30 / backup 20)
+-->
+<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xsi:noNamespaceSchemaLocation="http://community.rti.com/schema/current/rti_dds_qos_profiles.xsd">
+
+    <qos_library name="TrackLibrary">
+
+        <!-- Shared baseline every entity inherits from. -->
+        <qos_profile name="Base">
+            <datawriter_qos>
+                <reliability>
+                    <kind>RELIABLE_RELIABILITY_QOS</kind>
+                </reliability>
+                <durability>
+                    <kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind>
+                </durability>
+                <history>
+                    <kind>KEEP_LAST_HISTORY_QOS</kind>
+                    <depth>20</depth>
+                </history>
+            </datawriter_qos>
+            <datareader_qos>
+                <reliability>
+                    <kind>RELIABLE_RELIABILITY_QOS</kind>
+                </reliability>
+                <durability>
+                    <kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind>
+                </durability>
+                <history>
+                    <kind>KEEP_LAST_HISTORY_QOS</kind>
+                    <depth>20</depth>
+                </history>
+            </datareader_qos>
+        </qos_profile>
+
+        <qos_profile name="Participant" base_name="Base">
+            <participant_qos>
+                <participant_name>
+                    <name>asterix-track-participant</name>
+                </participant_name>
+            </participant_qos>
+        </qos_profile>
+
+        <qos_profile name="Publisher"  base_name="Base"/>
+        <qos_profile name="Subscriber" base_name="Base"/>
+        <qos_profile name="Topic"      base_name="Base"/>
+
+        <!--
+          Writers: EXCLUSIVE ownership + deadline + liveliness enable radar failover.
+
+          DEADLINE must be comfortably LONGER than the actual publication period, or it is
+          missed by definition. The feeds publish at 1 Hz and the replay service pauses ~1 s
+          between loops, so worst-case inter-sample gaps approach 2 s; a 1 s deadline would
+          fire constantly and mean nothing. 3 s leaves real headroom while still detecting a
+          genuinely dead sensor quickly.
+
+          Reader DEADLINE (4 s) must be >= the writer's offered 3 s, or the two are
+          INCOMPATIBLE and never match at all (deadline is a request/offered policy: the
+          reader must not demand updates faster than a writer promises).
+        -->
+        <qos_profile name="TrackWriter" base_name="Base">
+            <datawriter_qos>
+                <ownership>
+                    <kind>EXCLUSIVE_OWNERSHIP_QOS</kind>
+                </ownership>
+                <!-- ownership_strength.value is overridden in RtiTrackWriter from RADAR_STRENGTH -->
+                <ownership_strength>
+                    <value>10</value>
+                </ownership_strength>
+                <deadline>
+                    <period><sec>3</sec><nanosec>0</nanosec></period>
+                </deadline>
+                <liveliness>
+                    <kind>AUTOMATIC_LIVELINESS_QOS</kind>
+                    <lease_duration><sec>2</sec><nanosec>0</nanosec></lease_duration>
+                </liveliness>
+            </datawriter_qos>
+        </qos_profile>
+
+        <qos_profile name="TrackReader" base_name="Base">
+            <datareader_qos>
+                <ownership>
+                    <kind>EXCLUSIVE_OWNERSHIP_QOS</kind>
+                </ownership>
+                <deadline>
+                    <period><sec>4</sec><nanosec>0</nanosec></period>
+                </deadline>
+                <liveliness>
+                    <kind>AUTOMATIC_LIVELINESS_QOS</kind>
+                    <lease_duration><sec>2</sec><nanosec>0</nanosec></lease_duration>
+                </liveliness>
+            </datareader_qos>
+        </qos_profile>
+
+    </qos_library>
+</dds>

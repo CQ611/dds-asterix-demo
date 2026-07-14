@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>de.lynxdigital</groupId>
+    <artifactId>dds-asterix-tracks</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>DDS ASTERIX Track Distribution</name>
+    <description>
+        Replay of simulated ASTERIX surveillance data over OMG DDS (RTI Connext),
+        distributed across microservices. Demonstrates DDS pub/sub, QoS, keyed
+        instances and ownership-based radar failover, with a fully unit-tested
+        (JUnit 5 + Mockito) domain core that runs without any native middleware.
+    </description>
+
+    <!--
+      MODULE LAYOUT
+      =============
+        track-domain            Pure-Java core: ASTERIX decoders, track model,
+                                ports (DataWriter/DataReader abstractions),
+                                application services, in-memory bus + LocalDemo.
+                                100% testable with JUnit/Mockito - no DDS needed.
+
+        service-asterix-replay  Publisher microservice   (deployable jar/container)
+        service-track-processor Correlator microservice  (subscriber + publisher)
+        service-track-recorder  Archive microservice     (subscriber)
+
+        dds-adapter-rti         RTI Connext DDS adapter. Built only with -Prti
+                                because it requires a licensed RTI install
+                                (NDDSHOME) and rtiddsgen-generated type classes.
+    -->
+    <modules>
+        <module>track-domain</module>
+        <module>service-asterix-replay</module>
+        <module>service-track-processor</module>
+        <module>service-track-recorder</module>
+    </modules>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.release>21</maven.compiler.release>
+
+        <junit.version>5.10.2</junit.version>
+        <mockito.version>5.11.0</mockito.version>
+        <assertj.version>3.25.3</assertj.version>
+
+        <surefire.version>3.2.5</surefire.version>
+        <compiler.plugin.version>3.13.0</compiler.plugin.version>
+        <shade.plugin.version>3.5.3</shade.plugin.version>
+        <spotbugs.plugin.version>4.8.6.4</spotbugs.plugin.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>${junit.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.mockito</groupId>
+                <artifactId>mockito-core</artifactId>
+                <version>${mockito.version}</version>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.mockito</groupId>
+                <artifactId>mockito-junit-jupiter</artifactId>
+                <version>${mockito.version}</version>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.assertj</groupId>
+                <artifactId>assertj-core</artifactId>
+                <version>${assertj.version}</version>
+                <scope>test</scope>
+            </dependency>
+
+            <!-- Internal module -->
+            <dependency>
+                <groupId>de.lynxdigital</groupId>
+                <artifactId>track-domain</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <plugins>
+            <!--
+              Static analysis. SpotBugs (not Checkstyle) because it finds real defects -
+              null dereferences, resource leaks, ignored return values - rather than
+              formatting opinions. Bound to `verify`, so `mvn verify` and therefore CI fail
+              on any finding. Excludes are justified individually in spotbugs-exclude.xml.
+            -->
+            <plugin>
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-maven-plugin</artifactId>
+                <version>${spotbugs.plugin.version}</version>
+                <configuration>
+                    <effort>Max</effort>
+                    <threshold>Medium</threshold>
+                    <includeTests>false</includeTests>
+                    <excludeFilterFile>${maven.multiModuleProjectDirectory}/spotbugs-exclude.xml</excludeFilterFile>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>spotbugs-check</id>
+                        <phase>verify</phase>
+                        <goals><goal>check</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>${compiler.plugin.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>${surefire.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-shade-plugin</artifactId>
+                    <version>${shade.plugin.version}</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+
+    <profiles>
+        <!-- Activate with:  mvn -Prti install   (requires NDDSHOME + generated types) -->
+        <profile>
+            <id>rti</id>
+            <modules>
+                <module>dds-adapter-rti</module>
+            </modules>
+        </profile>
+    </profiles>
+</project>

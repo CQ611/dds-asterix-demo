@@ -1,0 +1,92 @@
+# ============================================================================
+#  Distributed topology: two radars (primary + backup), a processor and a recorder,
+#  all peers on one DDS domain. There is NO broker - discovery is RTPS over the shared
+#  Docker network. Run the ownership-failover demo by stopping replay-primary.
+#
+#  Requires a licensed RTI Connext *Java* install on the host (not the pip package).
+#  Point RTI_CONNEXT_HOME at it - easiest via deploy/docker/.env, which compose reads
+#  automatically for every subcommand (see .env.example):
+#     RTI_CONNEXT_HOME=/opt/rti_connext_dds-7.7.0
+#  Put your license at ./rti-license/rti_license.dat, then build the adapter once:
+#     rtiddsgen -language Java -d dds-adapter-rti/src/main/gen dds-adapter-rti/idl/Track.idl
+#     NDDSHOME=$RTI_CONNEXT_HOME mvn -Prti -pl dds-adapter-rti -am package
+#  The adapter jar, the RTI libs and the license are mounted read-only into every container.
+#  Convenience wrapper for all of the above:  scripts/up.sh
+#
+#  Without RTI mounted, containers fall back to the in-memory bus and DO NOT interconnect
+#  (that path is only meaningful for the single-process LocalDemo).
+# ============================================================================
+x-rti-mounts: &rti-mounts
+  volumes:
+    # RTI Connext *Java* install (has lib/java/nddsjava.jar) - NOT the pip package.
+    - ${RTI_CONNEXT_HOME:?export RTI_CONNEXT_HOME to your RTI Connext Java install}:/opt/rti:ro
+    # Project-local license dir (./rti-license/rti_license.dat), self-contained + gitignored.
+    - ../../rti-license:/opt/rti-license:ro
+    - ../../dds-adapter-rti/target:/opt/rti-adapter:ro
+    - ../samples:/app/samples:ro
+
+x-common-env: &common-env
+  BUS: rti
+  DDS_DOMAIN: "42"
+  RTI_LICENSE_FILE: /opt/rti-license/rti_license.dat   # project-local ./rti-license/rti_license.dat
+  # Docker's bridge network does not reliably pass multicast, so use unicast RTPS
+  # discovery: list every participant by its compose service name (resolved via Docker DNS).
+  NDDS_DISCOVERY_PEERS: "replay-primary,replay-backup,replay-sdps,processor,recorder,localhost"
+
+services:
+  replay-primary:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+    image: asterix-dds:latest
+    environment:
+      <<: *common-env
+      APP: replay
+      RADAR_STRENGTH: "30"
+      RADAR_SIC: "10"
+      SAMPLE_FILE: /app/samples/radar-primary.ast.hex
+      REPLAY_SPEED: "1.0"
+    <<: *rti-mounts
+
+  replay-backup:
+    image: asterix-dds:latest
+    depends_on: [replay-primary]
+    environment:
+      <<: *common-env
+      APP: replay
+      RADAR_STRENGTH: "20"
+      RADAR_SIC: "11"
+      SAMPLE_FILE: /app/samples/radar-backup.ast.hex
+      REPLAY_SPEED: "1.0"
+    <<: *rti-mounts
+
+  replay-sdps:
+    image: asterix-dds:latest
+    depends_on: [replay-primary]
+    environment:
+      <<: *common-env
+      APP: replay
+      RADAR_STRENGTH: "30"
+      SAMPLE_FILE: /app/samples/system.ast.hex
+      REPLAY_SPEED: "1.0"
+    <<: *rti-mounts
+
+  processor:
+    image: asterix-dds:latest
+    depends_on: [replay-primary]
+    environment:
+      <<: *common-env
+      APP: processor
+      OWNER_DEADLINE: "1.5"
+    <<: *rti-mounts
+
+  recorder:
+    image: asterix-dds:latest
+    depends_on: [processor]
+    environment:
+      <<: *common-env
+      APP: recorder
+      RECORDING_FILE: /app/out/system-tracks.csv
+    volumes:
+      - ${RTI_CONNEXT_HOME:?export RTI_CONNEXT_HOME to your RTI Connext Java install}:/opt/rti:ro
+      - ../../rti-license:/opt/rti-license:ro
+      - ../../dds-adapter-rti/target:/opt/rti-adapter:ro
+      - ../../recordings:/app/out            # writable: recorded CSV lands on the host here

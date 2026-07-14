@@ -1,0 +1,50 @@
+# Build and test on every push / PR.
+#
+# This needs no secrets, no native libraries and no DDS install, because the domain core and
+# the services are deliberately middleware-agnostic: DDS lives behind the TrackWriter /
+# TrackReader ports, and the RTI Connext adapter is isolated in the opt-in `rti` Maven
+# profile. So a stock runner can compile everything, run the full JUnit 5 + Mockito suite
+# and the SpotBugs analysis.
+#
+# The `dds-adapter-rti` module is NOT built here: it requires a licensed RTI Connext install
+# (NDDSHOME) plus rtiddsgen-generated type support, neither of which can live in a public
+# repo. It is verified locally with `mvn -Prti -pl dds-adapter-rti -am package`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build & test (JDK 21)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      # `verify` runs the test suite, SpotBugs static analysis (which fails the build on any
+      # finding) *and* packages the service fat-jars, so a broken shade config fails here
+      # rather than at deploy time.
+      - name: Build, test, analyse and package
+        run: mvn -B --no-transfer-progress verify
+
+      - name: Publish test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '**/target/surefire-reports/*.xml'
+          if-no-files-found: ignore
+          retention-days: 7
