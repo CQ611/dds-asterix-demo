@@ -16,6 +16,22 @@ It mirrors how real Air Traffic Management systems move surveillance data, and i
 the interesting logic runs — and is tested — **without any DDS broker, network or native
 library** on the classpath.
 
+## Contents
+
+- **[Installation & getting started](#installation--getting-started)**
+- [Why this project is worth a look](#why-this-project-is-worth-a-look)
+- [Architecture (ports & adapters)](#architecture-ports--adapters)
+- [How DDS concepts map to this code](#how-dds-concepts-map-to-this-code)
+- [The two showcase behaviours](#the-two-showcase-behaviours) — with a [live failover screenshot](#ownership-failover-live-over-dds)
+- [Observing the traffic](#observing-the-traffic)
+- [Testing strategy](#testing-strategy-what-the-junit-suite-demonstrates)
+- [Module layout](#module-layout)
+- [Scope & honest limitations](#scope--honest-limitations)
+- [Continuous integration & static analysis](#continuous-integration--static-analysis)
+- [License](#license)
+
+Deeper dive: **[EXPLANATION.md](EXPLANATION.md)** — how and why it all works, from first principles.
+
 ---
 
 ## Why this project is worth a look
@@ -108,22 +124,85 @@ scripts/run-native.sh stop
 
 ---
 
-## Build & test (no DDS required)
+## Installation & getting started
 
-Requires JDK 21 and Maven 3.9+.
+The project works in three tiers. **Tier 0 needs nothing but a JDK** — start there; the
+interesting logic and every test run with no DDS installed at all.
+
+| Tier | What you get | Additional requirements |
+|---|---|---|
+| **0 — domain + tests** | 41 unit tests, plus the whole pipeline end-to-end in one JVM | JDK 21, Maven 3.9+ |
+| **1 — real DDS, one host** | 5 services as host processes over RTI Connext; GUI tooling can see them | + RTI Connext 7.x (Java bundle) + a licence |
+| **2 — containers** | The microservice deployment: 5 brokerless DDS peers | + Docker |
+
+### Platform note
+
+Developed and tested on **Linux**. `mvn verify` is platform-independent, but the `.sh` scripts
+assume a POSIX shell (they use `pgrep`/`pkill` and pid files), so on **Windows run them under
+WSL2** — Docker Desktop's WSL2 backend covers tier 2. The RTI native-library architecture
+defaults to `x64Linux4gcc8.5.0`; override it with `RTI_ARCH` on other platforms.
+
+### Tier 0 — no DDS required
 
 ```bash
-mvn test                 # runs the full JUnit 5 + Mockito suite (40 tests)
-mvn -DskipTests package  # builds the three service fat-jars
+git clone https://github.com/CQ611/dds-asterix-demo.git
+cd dds-asterix-demo
+
+mvn verify          # 41 JUnit/Mockito tests + SpotBugs static analysis
+scripts/demo.sh     # full pipeline in one JVM; prints the ownership handovers
 ```
 
-Or use the bundled scripts (they auto-detect a local JDK/Maven under `~/.local/opt`):
+That is the entire setup. For principles and learning, read
+[EXPLANATION.md](EXPLANATION.md).
 
-```bash
-scripts/test.sh          # build + test
-scripts/demo.sh          # run the in-process end-to-end demo
-scripts/gen-samples.sh   # regenerate deploy/samples/*.ast.hex from ScenarioData
-```
+### Tier 1 — real RTI Connext on one host
+
+1. **Install RTI Connext DDS 7.x** — the **Java host bundle** (it contains
+   `lib/java/nddsjava.jar` and `bin/rtiddsgen`). The pip `rti.connext` package is the
+   *Python* API and will **not** work.
+   ```bash
+   export NDDSHOME=/path/to/rti_connext_dds-7.7.0
+   ```
+2. **Place your licence** at `rti-license/rti_license.dat` (gitignored — it stays on your machine).
+3. **Generate the DDS type support** from the IDL:
+   ```bash
+   (cd dds-adapter-rti && "$NDDSHOME/bin/rtiddsgen" -language Java -d src/main/gen idl/Track.idl)
+   ```
+4. **Build the adapter.** `NDDSHOME` must be exported — the POM resolves `nddsjava.jar` from it:
+   ```bash
+   mvn -Prti -pl dds-adapter-rti -am package
+   ```
+5. **Run it:**
+   ```bash
+   scripts/run-native.sh          # start the 5 services
+   scripts/run-native.sh status
+   scripts/run-native.sh stop
+   ```
+
+### Tier 2 — the containerised deployment
+
+1. Install Docker, and complete **tier 1 steps 1–4** first. The containers mount your RTI
+   install and the adapter jar: RTI is commercial, so it cannot be baked into an image.
+2. Point Compose at your install. It reads this file automatically, so nothing needs exporting:
+   ```bash
+   cp deploy/docker/.env.example deploy/docker/.env
+   # then edit: RTI_CONNEXT_HOME=/path/to/rti_connext_dds-7.7.0
+   ```
+3. ```bash
+   scripts/up.sh       # build the image + start the 5 peers
+   scripts/spy.sh      # watch the traffic
+   docker compose -f deploy/docker/docker-compose.yml down
+   ```
+
+### If something doesn't work
+
+| Symptom | Cause |
+|---|---|
+| `dependency.systemPath must specify an absolute path` | `NDDSHOME` isn't exported (only affects the `-Prti` build) |
+| `bus=rti was requested but the RTI adapter is not available` | tier 1 steps 3–4 not done, or the adapter jar isn't on the runtime classpath |
+| `required variable RTI_CONNEXT_HOME is missing` | no `deploy/docker/.env` — tier 2 step 2 |
+| Spy shows participants but no data | add `-printSample`; it prints event lines only by default |
+| A host-side spy or Admin Console sees nothing | it cannot reach the *containers*; use `scripts/run-native.sh` (tier 1) for GUI tooling |
 
 ### The in-process demo
 
@@ -148,27 +227,6 @@ hands over twice as each owner falls silent past its deadline. The callsign, whi
 CAT062 system track carries, is fused onto the radar plots that lack it.
 
 ---
-
-## Running it distributed over RTI Connext
-
-The RTI path is real but needs a licensed install, so it is isolated in the `rti` Maven
-profile and the `dds-adapter-rti` module.
-
-```bash
-export NDDSHOME=/home/cq/Programming/Java_Workspace/rti_connext_dds-7.7.0
-cd dds-adapter-rti && rtiddsgen -language Java -d src/main/gen idl/Track.idl
-cd .. && mvn -Prti -pl dds-adapter-rti -am package
-```
-
-Then bring up the distributed topology:
-
-- **Docker Compose:** `deploy/docker/docker-compose.yml` — two radars, an SDPS, a processor
-  and a recorder as brokerless DDS peers (`scripts/up.sh`). Stop `replay-primary` to trigger
-  failover.
-- **Host processes:** `scripts/run-native.sh` — the same five services as plain JVMs, which is
-  what host-side GUI tooling can discover. See [Observing the traffic](#observing-the-traffic).
-
-Nothing is wired point-to-point: DDS participants discover each other by domain + topic.
 
 ---
 
